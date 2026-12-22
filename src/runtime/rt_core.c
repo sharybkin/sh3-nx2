@@ -506,7 +506,7 @@ void launcher_run(void);  /* src/d3d8/launcher.c */
 
 /* sh3.ini in the game folder: resolution=WxH (default 1280x720), cores=1 to keep the guest threads on one
  * core, trace=1 to log every bridged call, log=1 to write sh3.log on the Switch. */
-uint32_t rt_res_w = 1280, rt_res_h = 720;
+uint32_t rt_res_w = SH3_DEFAULT_RES_W, rt_res_h = SH3_DEFAULT_RES_H;
 static void read_ini(void) {
     FILE *ini = fopen("sh3.ini", "r");
     char line[128];

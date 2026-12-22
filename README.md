@@ -181,6 +181,10 @@ This target uses libounce, SDL2 and static OunceVK OpenGL. The build targets fir
 Local cross-builds and Linux regression checks are possible now; console memory, graphics and gameplay
 compatibility are pending device tests.
 
+On Switch 2 the requested presentation size and the default game resolution are 1920x1080 in handheld
+and docked modes. The launcher's Resolution option can still select a smaller internal backbuffer;
+the actual drawable size is logged and presentation preserves the selected aspect ratio.
+
 Build using the pinned Docker toolchain. Copy your original, unpatched PC `sh3.exe` to `game/sh3.exe` first.
 The generator records the input SHA-256 and size, and the Switch 2 build and runtime check that identity.
 Use the same executable when preparing the SD card. The game data is needed at runtime.

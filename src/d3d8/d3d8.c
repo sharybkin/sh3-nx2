@@ -55,7 +55,14 @@ METHOD(d3d_EnumAdapterModes, 4) {
     put_mode(ARG(3), i % N_MODES, i < N_MODES ? FMT_X8R8G8B8 : FMT_R5G6B5);
     return 0;
 }
-METHOD(d3d_GetAdapterDisplayMode, 3) { put_mode(ARG(2), 3, FMT_X8R8G8B8); return 0; }
+METHOD(d3d_GetAdapterDisplayMode, 3) {
+    uint32_t m = ARG(2);
+    MEM32(m) = SH3_DEFAULT_RES_W;
+    MEM32(m + 4) = SH3_DEFAULT_RES_H;
+    MEM32(m + 8) = 60;
+    MEM32(m + 12) = FMT_X8R8G8B8;
+    return 0;
+}
 METHOD(d3d_CheckDeviceType, 6) { return 0; }
 METHOD(d3d_CheckDeviceFormat, 7) {
     uint32_t fmt = ARG(6);

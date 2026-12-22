@@ -6,6 +6,11 @@
 #include <string.h>
 #ifdef __SWITCH2__
 #include "nx2.h"
+#define SH3_DEFAULT_RES_W 1920
+#define SH3_DEFAULT_RES_H 1080
+#else
+#define SH3_DEFAULT_RES_W 1280
+#define SH3_DEFAULT_RES_H 720
 #endif
 
 /* Guest <-> host pointers. Guest address 0 stays NULL. */

@@ -21,6 +21,10 @@ SDL_GLContext nx2_gl_open(SDL_Window *w) {
     rt_log("SDL desktop GL 4.3 core context");
     SDL_GLContext ctx = SDL_GL_CreateContext(w);
     if (!ctx) rt_fatal("GL context: %s", SDL_GetError());
+    int width, height, drawable_w, drawable_h;
+    SDL_GetWindowSize(w, &width, &height);
+    SDL_GL_GetDrawableSize(w, &drawable_w, &drawable_h);
+    rt_log("SDL window=%dx%d drawable=%dx%d", width, height, drawable_w, drawable_h);
     get_error = (__typeof__(get_error))SDL_GL_GetProcAddress("glGetError");
     if (!get_error) rt_fatal("missing glGetError");
     gl_load();

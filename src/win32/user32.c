@@ -93,7 +93,8 @@ void rt_window_open(void) {
 #endif
         /* A scripted run (SH3_KEYS) stays off screen, unless SH3_SHOW is set to watch it: either way it
          * never reads the real keyboard. */
-        rt_window = SDL_CreateWindow("Silent Hill 3", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
+        rt_window = SDL_CreateWindow("Silent Hill 3", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                     SH3_DEFAULT_RES_W, SH3_DEFAULT_RES_H,
                                      SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE |
                                          (getenv("SH3_KEYS") && !getenv("SH3_SHOW") ? SDL_WINDOW_HIDDEN : 0));
         if (!rt_window) rt_fatal("SDL_CreateWindow: %s", SDL_GetError());

@@ -178,7 +178,8 @@ typedef struct {
 } Opt;
 
 static Opt opts[] = {
-    {"Resolution", "resolution", {"1280x720", "1920x1080", "960x720", "640x480"}, {"720p", "1080p", "4:3 (960x720)", "4:3 (640x480)"}},
+    {"Resolution", "resolution", {"1280x720", "1920x1080", "960x720", "640x480"},
+     {"720p", "1080p", "4:3 (960x720)", "4:3 (640x480)"}, .def = SH3_DEFAULT_RES_W == 1920},
     {"Game threads", "cores", {"3", "1"}, {"Three cores", "One core"}},
 };
 #define N_OPTS (int)(sizeof opts / sizeof *opts)

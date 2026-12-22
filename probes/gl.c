@@ -18,7 +18,8 @@ int main(int argc, char **argv) {
     if (SDL_Init(SDL_INIT_VIDEO)) rt_fatal("SDL: %s", SDL_GetError());
     nx2_gl_attributes();
     rt_log("window");
-    SDL_Window *w = SDL_CreateWindow("GL probe", 0, 0, 1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+    SDL_Window *w = SDL_CreateWindow("GL probe", 0, 0, SH3_DEFAULT_RES_W, SH3_DEFAULT_RES_H,
+                                     SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
     if (!w) rt_fatal("window: %s", SDL_GetError());
     SDL_GLContext ctx = nx2_gl_open(w);
     rt_log("formats");
