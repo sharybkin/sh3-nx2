@@ -81,8 +81,16 @@ WINAPI(RegisterClassExA, "RegisterClassExA", 1) {
 void rt_window_open(void) {
     if (!rt_window) {
         SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");  /* let SIGTERM/SIGINT stop the port */
+#ifdef __SWITCH2__
+        rt_log("initializing SDL video and input");
+#endif
         if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_TIMER))
             rt_fatal("SDL_Init: %s", SDL_GetError());
+#ifdef __SWITCH2__
+        nx2_heap("SDL");
+        nx2_gl_attributes();
+        rt_log("creating SDL OpenGL window");
+#endif
         /* A scripted run (SH3_KEYS) stays off screen, unless SH3_SHOW is set to watch it: either way it
          * never reads the real keyboard. */
         rt_window = SDL_CreateWindow("Silent Hill 3", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
@@ -151,13 +159,13 @@ WINAPI(MessageBoxA, "MessageBoxA", 4) {
 WINAPI(wvsprintfA, "wvsprintfA", 3) {
     char tmp[1025];
     int k = rt_format(tmp, sizeof tmp, GSTR(ARG(1)), ARG(2));
-    strcpy(GPTR(ARG(0)), tmp);
+    strcpy(GBUF(ARG(0), strlen(tmp) + 1), tmp);
     return k;
 }
 CDECL(wsprintfA, "wsprintfA") {
     char tmp[1025];
     int k = rt_format(tmp, sizeof tmp, GSTR(ARG(1)), g_esp + 12);
-    strcpy(GPTR(ARG(0)), tmp);
+    strcpy(GBUF(ARG(0), strlen(tmp) + 1), tmp);
     return k;
 }
 
@@ -192,7 +200,7 @@ WINAPI(RegQueryValueExA, "RegQueryValueExA", 6) {
     if (ARG(5)) MEM32(ARG(5)) = n;
     if (!ARG(4)) return 0;
     if (room < n) return 234;  /* ERROR_MORE_DATA */
-    memcpy(GPTR(ARG(4)), v, n);
+    memcpy(GBUF(ARG(4), n), v, n);
     return 0;
 }
 WINAPI(RegCloseKey, "RegCloseKey", 1) { return 0; }
@@ -210,11 +218,15 @@ WINAPI(CoCreateInstance, "CoCreateInstance", 5) {
 }
 /* BSTR: a length prefix, then the UTF-16 string. */
 WINAPI(SysAllocString, "OLEAUT32#2", 1) {
+#ifdef __SWITCH2__
+    uint32_t n = nx2_string_bytes(ARG(0), 2) / 2 - 1;
+#else
     uint32_t n = 0;
     while (*(uint16_t *)GPTR(ARG(0) + 2 * n)) n++;
+#endif
     uint32_t b = galloc(4 + 2 * n + 2);
     MEM32(b) = 2 * n;
-    memcpy(GPTR(b + 4), GPTR(ARG(0)), 2 * n);
+    memcpy(GBUF(b + 4, (size_t)n * 2), GBUF(ARG(0), (size_t)n * 2), 2 * n);
     return b + 4;
 }
 WINAPI(SysFreeString, "OLEAUT32#6", 1) { if (ARG(0)) gfree(ARG(0) - 4); return 0; }

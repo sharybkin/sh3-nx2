@@ -13,6 +13,11 @@ void host_thread_exit(void) __attribute__((noreturn));
 /* Stops / restarts a thread the way SuspendThread does (a thread may pause itself). */
 void host_thread_pause(HostThread *t);
 void host_thread_resume(HostThread *t);
+#ifdef __SWITCH2__
+void host_thread_join(HostThread *t, uint64_t timeout);
+void host_join_others(void);
+unsigned host_workers(void);
+#endif
 void host_thread_signal(HostThread *t, int sig);  /* Linux debugging (SH3_DUMP_AFTER) */
 
 void *host_arena_reserve(void);                     /* 4 GB of address space for the guest */

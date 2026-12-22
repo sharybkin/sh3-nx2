@@ -2868,7 +2868,8 @@ class Lifter:
         # memcpy is still used when the ranges provably do not overlap, which
         # is the overwhelming majority of calls.
         if "movsb" in m:
-            return ["if (!g_df) { uint8_t *_d = (uint8_t*)XBOX_PTR(edi),"
+            return ["RECOMP_CHECK_REP(edi, ecx, 1, g_df); RECOMP_CHECK_REP(esi, ecx, 1, g_df);",
+                    "if (!g_df) { uint8_t *_d = (uint8_t*)XBOX_PTR(edi),"
                     " *_s = (uint8_t*)XBOX_PTR(esi); uint32_t _n = ecx;",
                     "  if (_d + _n <= _s || _s + _n <= _d) memcpy(_d, _s, _n);",
                     "  else { uint32_t _i; for (_i = 0; _i < _n; _i++) _d[_i] = _s[_i]; }",
@@ -2877,7 +2878,8 @@ class Lifter:
                     " MEM8(edi - _i) = MEM8(esi - _i); esi -= ecx; edi -= ecx; }",
                     "ecx = 0; /* rep movsb */"]
         if "movsd" in m:
-            return ["if (!g_df) { uint8_t *_d = (uint8_t*)XBOX_PTR(edi),"
+            return ["RECOMP_CHECK_REP(edi, ecx, 4, g_df); RECOMP_CHECK_REP(esi, ecx, 4, g_df);",
+                    "if (!g_df) { uint8_t *_d = (uint8_t*)XBOX_PTR(edi),"
                     " *_s = (uint8_t*)XBOX_PTR(esi); uint32_t _n = ecx * 4;",
                     "  if (_d + _n <= _s || _s + _n <= _d) memcpy(_d, _s, _n);",
                     "  else { uint32_t _i; for (_i = 0; _i < ecx; _i++)"
@@ -2887,7 +2889,8 @@ class Lifter:
                     " MEM32(edi - _i*4) = MEM32(esi - _i*4); esi -= ecx * 4; edi -= ecx * 4; }",
                     "ecx = 0; /* rep movsd */"]
         if "movsw" in m:
-            return ["if (!g_df) { uint8_t *_d = (uint8_t*)XBOX_PTR(edi),"
+            return ["RECOMP_CHECK_REP(edi, ecx, 2, g_df); RECOMP_CHECK_REP(esi, ecx, 2, g_df);",
+                    "if (!g_df) { uint8_t *_d = (uint8_t*)XBOX_PTR(edi),"
                     " *_s = (uint8_t*)XBOX_PTR(esi); uint32_t _n = ecx * 2;",
                     "  if (_d + _n <= _s || _s + _n <= _d) memcpy(_d, _s, _n);",
                     "  else { uint32_t _i; for (_i = 0; _i < ecx; _i++)"
@@ -2897,12 +2900,14 @@ class Lifter:
                     " MEM16(edi - _i*2) = MEM16(esi - _i*2); esi -= ecx * 2; edi -= ecx * 2; }",
                     "ecx = 0; /* rep movsw */"]
         if "stosb" in m:
-            return ["if (!g_df) { memset((void*)XBOX_PTR(edi), (uint8_t)eax, ecx); edi += ecx; }",
+            return ["RECOMP_CHECK_REP(edi, ecx, 1, g_df);",
+                    "if (!g_df) { memset((void*)XBOX_PTR(edi), (uint8_t)eax, ecx); edi += ecx; }",
                     "else { uint32_t _i; for (_i = 0; _i < ecx; _i++)"
                     " MEM8(edi - _i) = LO8(eax); edi -= ecx; }",
                     "ecx = 0; /* rep stosb */"]
         if "stosd" in m:
             return [
+                "RECOMP_CHECK_REP(edi, ecx, 4, g_df);",
                 "{ uint32_t _i; int32_t _st = RECOMP_DF_STEP(4);"
                 " for (_i = 0; _i < ecx; _i++) MEM32(edi + _i*_st) = eax;"
                 " edi += ecx * _st; }",
@@ -2910,6 +2915,7 @@ class Lifter:
             ]
         if "stosw" in m:
             return [
+                "RECOMP_CHECK_REP(edi, ecx, 2, g_df);",
                 "{ uint32_t _i; int32_t _st = RECOMP_DF_STEP(2);"
                 " for (_i = 0; _i < ecx; _i++) MEM16(edi + _i*_st) = LO16(eax);"
                 " edi += ecx * _st; }",

@@ -8,4 +8,8 @@ GL_FUNCS(GL_DEFINE)
 void gl_load(void) {
 #define GL_LOAD_FN(type, name) if (!(p_##name = (type)SDL_GL_GetProcAddress(#name))) rt_fatal("missing GL function " #name);
     GL_FUNCS(GL_LOAD_FN)
+#ifdef __SWITCH2__
+#define GL_COUNT(type, name) + 1
+    rt_log("GL functions resolved: %d", 0 GL_FUNCS(GL_COUNT));
+#endif
 }

@@ -44,6 +44,25 @@ static const Fmt fmts[] = {
     {FMT_D24X4S4, 4, 0, GL_DEPTH24_STENCIL8, 0, 0, RGBA}, {FMT_D32, 4, 0, GL_DEPTH24_STENCIL8, 0, 0, RGBA},
     {FMT_D15S1, 2, 0, GL_DEPTH24_STENCIL8, 0, 0, RGBA},
 };
+#ifdef SH3_PROBE
+void probe_formats(void) {
+    GLuint tex;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    unsigned char data[64] = {0};
+    for (size_t i = 0; i < sizeof fmts / sizeof *fmts; i++) {
+        const Fmt *f = &fmts[i];
+        if (f->block)
+            glCompressedTexImage2D(GL_TEXTURE_2D, 0, f->ifmt, 4, 4, 0, f->block, data);
+        else if (f->gfmt) {
+            glTexImage2D(GL_TEXTURE_2D, 0, f->ifmt, 4, 4, 0, f->gfmt, f->type, data);
+            glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, f->swz);
+        }
+    }
+    glDeleteTextures(1, &tex);
+}
+#endif
+
 static const Fmt *fmt_info(uint32_t f) {
     for (size_t i = 0; i < sizeof fmts / sizeof *fmts; i++)
         if (fmts[i].fmt == f) return &fmts[i];
@@ -52,6 +71,7 @@ static const Fmt *fmt_info(uint32_t f) {
 static int is_depth_fmt(uint32_t f) { return f >= FMT_D16_LOCKABLE && f <= FMT_D16; }
 
 static void level_size(const Fmt *f, uint32_t w, uint32_t h, uint32_t *pitch, uint32_t *size) {
+    if (w > 16384 || h > 16384) rt_fatal("invalid surface dimensions %ux%u", w, h);
     if (f->block) {
         *pitch = (w + 3) / 4 * f->block;
         *size = *pitch * ((h + 3) / 4);
@@ -123,7 +143,7 @@ uint32_t res_surface(uint32_t w, uint32_t h, uint32_t fmt, int is_rt, int is_dep
 uint32_t res_texture(uint32_t w, uint32_t h, uint32_t levels, uint32_t usage, uint32_t fmt, uint32_t pool, int cube) {
     Res *t = new_res(cube ? RES_CUBE : RES_TEXTURE, cube ? vt_cube : vt_tex);
     uint32_t max = 1;
-    while ((w >> max) || (h >> max)) max++;
+    while (max < 32 && ((w >> max) || (h >> max))) max++;
     if (!levels || levels > max) levels = max;
     if (levels > 14) levels = 14;
     *t = (Res){t->kind, t->obj, 1, fmt, usage, pool, w, h, levels};
@@ -196,7 +216,7 @@ static void upload_level(Res *t, Res *s) {
     GLenum target = face_target(t, s->face);
     glBindTexture(t->kind == RES_CUBE ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D, t->tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    if (f->block) glCompressedTexSubImage2D(target, s->level, 0, 0, s->w, s->h, f->ifmt, s->size, GPTR(s->mem));
+    if (f->block) glCompressedTexSubImage2D(target, s->level, 0, 0, s->w, s->h, f->ifmt, s->size, GBUF(s->mem, s->size));
     else if (s->fmt == FMT_P8) {
         /* The indices through the current palette. PALETTEENTRY is R,G,B,flags in memory, and flags
          * is the alpha (D3DPTEXTURECAPS_ALPHAPALETTE, as on the GeForce-class cards the game was made
@@ -204,7 +224,8 @@ static void upload_level(Res *t, Res *s) {
          * (issue #1, Heather's hair in the real-time cutscenes). A palette with no alpha set at all is
          * opaque, not invisible. */
         uint32_t *rgba = malloc(4u * s->w * s->h);
-        const uint8_t *src = GPTR(s->mem);
+        if (!rgba) rt_fatal("palette expansion allocation");
+        const uint8_t *src = GBUF(s->mem, s->size);
         static const uint32_t none[256];
         const uint32_t *pal = dev->palette[dev->cur_palette] ? dev->palette[dev->cur_palette] : none;
         uint32_t has_alpha = 0;
@@ -213,7 +234,7 @@ static void upload_level(Res *t, Res *s) {
         for (uint32_t i = 0; i < s->w * s->h; i++) rgba[i] = pal[src[i]] | opaque;
         glTexSubImage2D(target, s->level, 0, 0, s->w, s->h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
         free(rgba);
-    } else glTexSubImage2D(target, s->level, 0, 0, s->w, s->h, f->gfmt, f->type, GPTR(s->mem));
+    } else glTexSubImage2D(target, s->level, 0, 0, s->w, s->h, f->gfmt, f->type, GBUF(s->mem, s->size));
     s->dirty = 0;
 }
 
@@ -287,7 +308,7 @@ static void readback(Res *s) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
     glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, surface_tex(s), s->level);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glReadPixels(0, 0, s->w, s->h, f->gfmt, f->type, GPTR(s->mem));
+    glReadPixels(0, 0, s->w, s->h, f->gfmt, f->type, GBUF(s->mem, s->size));
     glDeleteFramebuffers(1, &fb);
     glBindFramebuffer(GL_FRAMEBUFFER, dev->fbo);
 }
@@ -331,7 +352,7 @@ uint32_t res_read_front(uint32_t dst_o) {
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glPixelStorei(GL_PACK_ROW_LENGTH, dst->pitch / 4);
     glReadPixels(0, 0, src->w < dst->w ? src->w : dst->w, src->h < dst->h ? src->h : dst->h, GL_BGRA,
-                 GL_UNSIGNED_BYTE, GPTR(dst->mem));
+                 GL_UNSIGNED_BYTE, GBUF(dst->mem, dst->size));
     glPixelStorei(GL_PACK_ROW_LENGTH, 0);
     glDeleteFramebuffers(1, &fb);
     for (uint32_t i = 0; i < dst->size; i += 4) *(uint8_t *)GPTR(dst->mem + i + 3) = 0xFF;
@@ -364,6 +385,9 @@ uint32_t res_copy_rects(uint32_t src_o, uint32_t rects, uint32_t n, uint32_t dst
             continue;
         }
         if (src->is_rt) readback(src);
+        if (r[0] < 0 || r[1] < 0 || r[2] < r[0] || r[3] < r[1] ||
+            (uint32_t)r[2] > src->w || (uint32_t)r[3] > src->h || dx < 0 || dy < 0 ||
+            (uint64_t)dx + w > dst->w || (uint64_t)dy + h > dst->h) return D3DERR_INVALIDCALL;
         const Fmt *f = fmt_info(src->fmt);
         if (dst->mem) {  /* row copies between guest copies */
             int bpp = f->block ? f->block : f->bpp, div = f->block ? 4 : 1;

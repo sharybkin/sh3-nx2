@@ -7,6 +7,15 @@
 #include <switch.h>
 #include <malloc.h>
 #include <stdalign.h>
+#ifdef __SWITCH2__
+#include "nx2.h"
+#include <stdatomic.h>
+static atomic_uint workers;
+unsigned host_workers(void) { return atomic_load(&workers); }
+static Mutex workers_lock;
+static HostThread *worker_list;
+static int workers_stopping;
+#endif
 #endif
 
 struct HostThread {
@@ -17,6 +26,10 @@ struct HostThread {
     Mutex m;
     CondVar cv;
     int wakes, stopped;  /* resumes not yet used up; paused by another thread (svcSetThreadActivity) */
+#ifdef __SWITCH2__
+    HostThread *next;
+    int finishing;
+#endif
 #else
     pthread_t pt;
     int wake[2];
@@ -32,67 +45,177 @@ HostThread *host_thread_self(void) { return self; }
 static void thread_entry(void *p) {
     self = p;
     self->fn(self->arg);
+#ifdef __SWITCH2__
+    host_thread_exit();
+#endif
 }
+
+#ifdef __SWITCH2__
+static void reap_locked(HostThread *t) {
+    nx2_result(threadClose(&t->thr), "worker close");
+    t->thr.handle = 0;
+    atomic_fetch_sub(&workers, 1);
+}
+
+static void reap_finished(void) {
+    for (HostThread *t = worker_list; t; t = t->next) {
+        if (!mutexTryLock(&t->m)) continue;
+        if (t->thr.handle && t->finishing) {
+            Result rc = svcWaitSynchronizationSingle(t->thr.handle, 0);
+            if (R_SUCCEEDED(rc)) reap_locked(t);
+            else if (R_VALUE(rc) != KERNELRESULT(TimedOut)) nx2_result(rc, "worker status");
+        }
+        mutexUnlock(&t->m);
+    }
+}
+#endif
 
 /* Guest threads run at 0x3B, the one priority Horizon time-slices, spread over the three cores the
  * application gets: the game spins on Sleep(0) and on its own flags, and at any other priority a
  * spinning thread keeps its core from everything at or below it. */
+#ifndef __SWITCH2__
 static int only_core = -1;
+#endif
 
 /* The game's CRI audio engine races when its threads run in parallel (the "sound loops forever" bug the
  * PC fix works around by pinning the game to one core): with a core given here, every guest thread,
  * the calling one included, is confined to it. */
 void host_use_single_core(int core) {
+#ifdef __SWITCH2__
+    nx2_pin(core);
+#else
     only_core = core;
     if (core >= 0) svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, 1u << core);
+#endif
 }
 
 HostThread *host_thread_start(void (*fn)(void *), void *arg, size_t stack) {
-    static int next_core;
     HostThread *t = calloc(1, sizeof *t);
+    if (!t) rt_fatal("thread allocation");
     t->fn = fn;
     t->arg = arg;
+#ifdef __SWITCH2__
+    mutexLock(&workers_lock);
+    if (workers_stopping) rt_fatal("guest worker created during shutdown");
+    reap_finished();
+    int core = nx2_next_core();
+    rt_log("thread core=%d priority=0x3b stack=%zu", core, stack);
+    nx2_result(threadCreate(&t->thr, thread_entry, t, NULL, stack, 0x3B, core), "threadCreate");
+    t->next = worker_list;
+    worker_list = t;
+    atomic_fetch_add(&workers, 1);
+    nx2_result(threadStart(&t->thr), "threadStart");
+    mutexUnlock(&workers_lock);
+    nx2_heap("thread started");
+#else
+    static int next_core;
     Result rc = threadCreate(&t->thr, thread_entry, t, NULL, stack, 0x3B, only_core >= 0 ? only_core : next_core++ % 3);
     if (R_FAILED(rc)) rt_fatal("threadCreate: %x", rc);
     threadStart(&t->thr);
+#endif
     return t;
 }
 
+#ifdef __SWITCH2__
+static void shutdown_lock(Mutex *mutex) {
+    uint64_t start = armGetSystemTick();
+    while (!mutexTryLock(mutex)) {
+        if (armTicksToNs(armGetSystemTick() - start) >= 5000000000ull)
+            rt_fatal("worker lock still held during shutdown");
+        svcSleepThread(1000000);
+    }
+}
+
+void host_thread_join(HostThread *t, uint64_t timeout) {
+    if (!t->thr.handle) return;
+    nx2_result(svcWaitSynchronizationSingle(t->thr.handle, timeout), "worker exit");
+    shutdown_lock(&t->m);
+    if (t->thr.handle) reap_locked(t);
+    mutexUnlock(&t->m);
+}
+
+void host_join_others(void) {
+    shutdown_lock(&workers_lock);
+    workers_stopping = 1;
+    mutexUnlock(&workers_lock);
+    for (HostThread *t = worker_list; t; t = t->next)
+        if (t != self) host_thread_join(t, 5000000000ull);
+}
+#endif
+
 HostThread *host_thread_adopt(void) {
     self = calloc(1, sizeof *self);
+    if (!self) rt_fatal("adopt thread allocation");
+#ifdef __SWITCH2__
+    self->thr.handle = threadGetCurHandle();
+#endif
     return self;
 }
 
-void host_thread_exit(void) { threadExit(); }
+void host_thread_exit(void) {
+#ifdef __SWITCH2__
+    if (self && self->fn) {
+        mutexLock(&self->m);
+        self->finishing = 1;
+        mutexUnlock(&self->m);
+    }
+#endif
+    threadExit();
+}
 
 /* A resume may land before the pause it answers (SuspendThread counts under a lock, then pauses
  * outside it, and CRI's worker suspends itself while another thread resumes it): it is kept as a
  * wake that the pause then uses up instead of stopping. */
 void host_thread_pause(HostThread *t) {
     mutexLock(&t->m);
+#ifdef __SWITCH2__
+    if (t->finishing) { mutexUnlock(&t->m); return; }
+#endif
     if (t == self) {  /* Horizon pauses other threads only: a thread suspending itself waits here */
-        while (!t->wakes) condvarWait(&t->cv, &t->m);
+        while (!t->wakes) {
+#ifdef __SWITCH2__
+            nx2_result(condvarWait(&t->cv, &t->m), "wait for resume");
+#else
+            condvarWait(&t->cv, &t->m);
+#endif
+        }
         t->wakes--;
     } else if (t->wakes) t->wakes--;
     else if (t->thr.handle) {
-        t->stopped = 1;
+#ifdef __SWITCH2__
+        nx2_result(threadPause(&t->thr), "threadPause");
+#else
         svcSetThreadActivity(t->thr.handle, ThreadActivity_Paused);
+#endif
+        t->stopped = 1;
     }
     mutexUnlock(&t->m);
 }
 
 void host_thread_resume(HostThread *t) {
     mutexLock(&t->m);
+#ifdef __SWITCH2__
+    if (t->finishing) { mutexUnlock(&t->m); return; }
+#endif
     if (t->stopped) {
-        t->stopped = 0;
+#ifdef __SWITCH2__
+        nx2_result(threadResume(&t->thr), "threadResume");
+#else
         svcSetThreadActivity(t->thr.handle, ThreadActivity_Runnable);
+#endif
+        t->stopped = 0;
     } else {
         t->wakes++;
+#ifdef __SWITCH2__
+        nx2_result(condvarWakeOne(&t->cv), "wake thread");
+#else
         condvarWakeOne(&t->cv);
+#endif
     }
     mutexUnlock(&t->m);
 }
 
+#ifndef __SWITCH2__
 /* ---- the guest window: 4 GB of address space, memory mapped in as the guest needs it ----
  * Heap memory is aliased as code memory (svcMapProcessCodeMemory), which may then be mapped at any
  * address of the window (svcMapProcessMemory); the same sequence the NFSMW port uses. */
@@ -125,6 +248,8 @@ void host_arena_commit(uint32_t va, uint32_t len) {
     if (R_SUCCEEDED(rc)) rc = svcMapProcessMemory(window + lo, proc(), (u64)shadow, n);
     if (R_FAILED(rc)) rt_fatal("mapping guest memory %08X+%X failed: %x", lo, (unsigned)n, rc);
 }
+
+#endif
 
 /* libnx calls this for any CPU exception in the process. The log gets pc/lr relative to main(), so
  * they can be looked up in the ELF (addr2line -e build/switch/sh3.elf) with main's link address. */

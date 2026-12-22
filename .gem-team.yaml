@@ -1,0 +1,6 @@
+orchestrator:
+  max_concurrent_agents: 2
+  git_commit_on_gate_pass: false
+
+model_routing:
+  enabled: false

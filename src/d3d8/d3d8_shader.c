@@ -588,6 +588,15 @@ static Prog *build(const Key *k) {
     return p;
 }
 
+#ifdef SH3_PROBE
+void probe_shader(void) {
+    Prog *p = build(&(Key){.ffp_vs = 1, .rhw = 1, .diffuse = 1});
+    const GLfloat vp[] = {0, 0, 8, 8};
+    glUniform4fv(p->vp, 1, vp);
+    free(p);
+}
+#endif
+
 /* ---- persistent program cache ----
  * Programs are built the first time a state combination is drawn, which stalls that frame (the
  * "stutter when areas or shaders load"). Every key built is appended to sh3-progs.bin, with the

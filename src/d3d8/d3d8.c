@@ -131,6 +131,10 @@ static void device_reset(uint32_t pp);
 void gl_context_open(void) {
     static SDL_GLContext ctx;
     if (ctx) return;
+#ifdef __SWITCH2__
+    ctx = nx2_gl_open(rt_window);
+    nx2_heap("GL");
+#else
     /* 4.5 core has glClipControl; older contexts are tried so the log says what the driver offers. */
     static const int versions[][2] = {{4, 6}, {4, 5}, {4, 3}};
     for (int i = 0; i < 3 && !ctx; i++) {
@@ -143,6 +147,7 @@ void gl_context_open(void) {
     if (!ctx) rt_fatal("no OpenGL 4.3+ core context: %s", SDL_GetError());
     SDL_GL_SetSwapInterval(1);
     gl_load();
+#endif
 }
 
 METHOD(d3d_CreateDevice, 7) {
@@ -152,12 +157,17 @@ METHOD(d3d_CreateDevice, 7) {
     if (!dev) {
         gl_context_open();
         rt_log("GL: %s / %s", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+#ifndef __SWITCH2__
         GLint n_ext = 0, clip_control = 0;
         glGetIntegerv(GL_NUM_EXTENSIONS, &n_ext);
         for (GLint i = 0; i < n_ext; i++)
             if (!strcmp((const char *)glGetStringi(GL_EXTENSIONS, i), "GL_ARB_clip_control")) clip_control = 1;
         if (!clip_control) rt_log("GL: no ARB_clip_control, the image will be upside down");
+#endif
         glClipControl(GL_UPPER_LEFT, GL_ZERO_TO_ONE);  /* D3D's y-down rows and [0,1] depth */
+#ifdef __SWITCH2__
+        nx2_gl_check("clip control");
+#endif
         dev = calloc(1, sizeof *dev);
         dev->obj = com_new(device_vtable(), 16);
         res_init_vtables();
@@ -318,6 +328,12 @@ METHOD(dev_Present, 5) {
     res_snapshot_front();
     static int frame;
     rt_frame++;
+#ifdef __SWITCH2__
+    if (rt_frame == 1 || rt_frame % 600 == 0) {
+        rt_log("frame %d guest high water=%u", rt_frame, rt_heap_used());
+        nx2_heap("present");
+    }
+#endif
     /* debugging: SH3_SHOT=dir writes frames 0-9, then every SH3_SHOT_EVERY-th (30), as PPM */
     const char *shot = getenv("SH3_SHOT"), *every = getenv("SH3_SHOT_EVERY");
     if (shot && (frame++ < 10 || frame % (every ? atoi(every) : 30) == 1)) {
@@ -674,6 +690,7 @@ static GLenum prim_mode(uint32_t t) {
     return t < 7 ? m[t] : GL_TRIANGLES;
 }
 static uint32_t prim_verts(uint32_t t, uint32_t n) {
+    if (n > INT32_MAX / 3) rt_fatal("invalid primitive count %u", n);
     switch (t) {
     case 1: return n;
     case 2: return n * 2;
@@ -766,7 +783,7 @@ static GLuint gl_buffer(Res *b, GLenum target) {
     if (!b->buf) { glGenBuffers(1, &b->buf); b->dirty = 1; }
     glBindBuffer(target, b->buf);
     if (b->dirty) {
-        glBufferData(target, b->size, GPTR(b->mem), GL_DYNAMIC_DRAW);
+        glBufferData(target, b->size, GBUF(b->mem, b->size), GL_DYNAMIC_DRAW);
         b->dirty = 0;
     }
     return b->buf;
@@ -804,13 +821,15 @@ METHOD(dev_DrawIndexedPrimitive, 6) {
 }
 
 /* The UP draws stream vertices straight from guest memory; D3D8 then unbinds stream 0 and the indices. */
-static void up_upload(uint32_t data, uint32_t bytes) {
+static void up_upload(uint32_t data, uint64_t vertices, uint32_t stride) {
+    if (stride && vertices > UINT32_MAX / stride) rt_fatal("vertex upload too large");
+    uint32_t bytes = vertices * stride;
     glBindBuffer(GL_ARRAY_BUFFER, dev->stream_buf);
-    glBufferData(GL_ARRAY_BUFFER, bytes, GPTR(data), GL_STREAM_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, bytes, GBUF(data, bytes), GL_STREAM_DRAW);
 }
 METHOD(dev_DrawPrimitiveUP, 5) {
     uint32_t n = prim_verts(ARG(1), ARG(2)), stride = ARG(4);
-    up_upload(ARG(3), n * stride);
+    up_upload(ARG(3), n, stride);
     uintptr_t base[16] = {0};
     GLuint bufs[16] = {dev->stream_buf};
     draw_setup(base, bufs, stride);
@@ -821,12 +840,13 @@ METHOD(dev_DrawPrimitiveUP, 5) {
 }
 METHOD(dev_DrawIndexedPrimitiveUP, 9) {
     uint32_t nidx = prim_verts(ARG(1), ARG(4)), isz = ARG(6) == FMT_INDEX32 ? 4 : 2, stride = ARG(8);
-    up_upload(ARG(7), (ARG(2) + ARG(3)) * stride);
+    up_upload(ARG(7), (uint64_t)ARG(2) + ARG(3), stride);
     uintptr_t base[16] = {0};
     GLuint bufs[16] = {dev->stream_buf};
     draw_setup(base, bufs, stride);
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, dev->index_buf);
-    glBufferData(GL_ELEMENT_ARRAY_BUFFER, nidx * isz, GPTR(ARG(5)), GL_STREAM_DRAW);
+    size_t index_bytes = (size_t)nidx * isz;
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, index_bytes, GBUF(ARG(5), index_bytes), GL_STREAM_DRAW);
     glDrawElements(prim_mode(ARG(1)), nidx, isz == 4 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT, 0);
     if (dev->stream[0]) res_release(dev->stream[0]);
     dev->stream[0] = 0;
@@ -841,13 +861,13 @@ METHOD(dev_GetVertexShader, 2) { MEM32(ARG(1)) = dev->vs; return 0; }
 METHOD(dev_DeleteVertexShader, 2) { shader_delete_vs(ARG(1)); return 0; }
 METHOD(dev_SetVertexShaderConstant, 4) {
     uint32_t r = ARG(1), n = ARG(3);
-    if (r < 96) memcpy(dev->vsc[r], GPTR(ARG(2)), 16 * (r + n > 96 ? 96 - r : n));
+    if (r < 96) memcpy(dev->vsc[r], GPTR(ARG(2)), 16 * (n > 96 - r ? 96 - r : n));
     for (uint32_t i = r; i < r + n && i < 96; i++) MARK(vsc[i]);
     return 0;
 }
 METHOD(dev_GetVertexShaderConstant, 4) {
     uint32_t r = ARG(1), n = ARG(3);
-    if (r < 96) memcpy(GPTR(ARG(2)), dev->vsc[r], 16 * (r + n > 96 ? 96 - r : n));
+    if (r < 96) memcpy(GPTR(ARG(2)), dev->vsc[r], 16 * (n > 96 - r ? 96 - r : n));
     return 0;
 }
 METHOD(dev_SetStreamSource, 4) {
@@ -887,13 +907,13 @@ METHOD(dev_GetPixelShader, 2) { MEM32(ARG(1)) = dev->ps; return 0; }
 METHOD(dev_DeletePixelShader, 2) { shader_delete_ps(ARG(1)); return 0; }
 METHOD(dev_SetPixelShaderConstant, 4) {
     uint32_t r = ARG(1), n = ARG(3);
-    if (r < 8) memcpy(dev->psc[r], GPTR(ARG(2)), 16 * (r + n > 8 ? 8 - r : n));
+    if (r < 8) memcpy(dev->psc[r], GPTR(ARG(2)), 16 * (n > 8 - r ? 8 - r : n));
     for (uint32_t i = r; i < r + n && i < 8; i++) MARK(psc[i]);
     return 0;
 }
 METHOD(dev_GetPixelShaderConstant, 4) {
     uint32_t r = ARG(1), n = ARG(3);
-    if (r < 8) memcpy(GPTR(ARG(2)), dev->psc[r], 16 * (r + n > 8 ? 8 - r : n));
+    if (r < 8) memcpy(GPTR(ARG(2)), dev->psc[r], 16 * (n > 8 - r ? 8 - r : n));
     return 0;
 }
 

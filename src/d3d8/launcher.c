@@ -250,7 +250,7 @@ static int poll_input(void) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
         switch (e.type) {
-        case SDL_QUIT: exit(0);
+        case SDL_QUIT: rt_exit(0);
         case SDL_CONTROLLERDEVICEADDED: SDL_GameControllerOpen(e.cdevice.which); break;
         case SDL_KEYDOWN:
             switch (e.key.keysym.sym) {

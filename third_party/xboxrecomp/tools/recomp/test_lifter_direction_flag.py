@@ -35,6 +35,18 @@ class DirectionFlagLifterTest(unittest.TestCase):
         # The whole point: no unconditional forward step survives.
         self.assertNotIn("edi++;", generated)
 
+    def test_rep_checks_both_ranges_before_narrowing_transfer_length(self):
+        for op in ("movs", "stos"):
+            for suffix, width in (("b", 1), ("w", 2), ("d", 4)):
+                code = _lift(Instruction(0, 2, "rep " + op + suffix, "", ""))
+                check = f"RECOMP_CHECK_REP(edi, ecx, {width}, g_df);"
+                self.assertIn(check, code)
+                self.assertLess(code.index(check), code.index("ecx = 0"))
+                if op == "movs":
+                    src = f"RECOMP_CHECK_REP(esi, ecx, {width}, g_df);"
+                    self.assertLess(code.index(src), code.index("XBOX_PTR"))
+                    self.assertLess(code.index(check), code.index("XBOX_PTR"))
+
     def test_rep_movsb_uses_the_block_copy_only_when_it_cannot_overlap(self):
         generated = _lift(Instruction(0, 2, "rep movsb", "", "f3a4"))
 

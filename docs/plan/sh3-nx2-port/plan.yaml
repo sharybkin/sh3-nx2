@@ -1,0 +1,180 @@
+plan_id: sh3-nx2-port
+objective: >-
+  Port sh3-nx v0.06 (ff483a6) to Nintendo Switch 2 firmware 23.0.1 with KaiHEN,
+  preserving game behavior, Switch 1 and Linux support.
+acceptance_criteria:
+  - Verify both independent probes build locally and pass on the recorded target before launching the integrated game on hardware.
+  - Verify a clean build from the exact supported game input produces an NRO with traceable dependencies.
+  - Verify the hardware runs the gameplay and regression matrix against the recorded baseline.
+  - Verify evidence distinguishes observed results, inherited limitations, failures and untested cases.
+complexity: HIGH
+risk_signals:
+  - Unsupported executable could invalidate fixed AOT addresses.
+  - Loader permissions and memory layout may preclude a safe linear guest address space.
+  - Desktop GL initialization may freeze the console.
+  - Thread affinity and suspend behavior may affect CRI playback.
+status: in_progress
+tldr: |
+  Approved -> isolated build and two data-free probes -> confirmed input and reference builds ->
+  candidate port and local regressions -> review -> deferred console probes -> console acceptance.
+  The read-only input check can precede the probes as soon as installation is complete.
+  The local deliverable is a reviewed candidate NRO, with hardware compatibility pending.
+created_at: "2026-12-22T13:52:24Z"
+created_by: gem-planner
+revision: 4
+replan_count: 1
+planner_revision_used: true
+
+decisions:
+  - "The user approved implementation and the New Edition compatibility investigation. No additional approval gate applies to the planned source changes."
+  - "As soon as installation completes, gem-orchestrator may record final EXE size and SHA1 read-only, independently of probes. Reuse unchanged evidence in wave 2."
+  - "Physical Switch 2 access and preliminary OpenGL execution are currently unavailable. Complete the local probes, baseline, integration and review first; defer physical probe and gameplay results to the hardware waves."
+  - "Choose provisional NX2 implementation paths supported by versioned source and working-project examples in feasibility.md. Record the assumptions and fail safely if the runtime contracts do not hold. A successful cross-build and host tests do not establish device compatibility."
+  - "Deliver the reviewed candidate NRO, independent probe NROs, deployment layout and hardware-run instructions locally. Launch the candidate game on Switch 2 only after both probes pass on the matching configuration."
+  - "Preserve the upstream FMV skip. FMV playback is out of scope. Real-time graphics and in-engine cutscenes remain in scope."
+  - "Follow AGENTS.md and .gem-team.yaml with one coordinator and one active specialist maximum, serial handoffs, explicit model and effort, fork_turns none."
+  - "Use gpt-6.2-sol medium for gem-orchestrator and gem-implementer, gpt-6.1-terra high for gem-researcher, gpt-6.2-sol high for gem-planner and gem-reviewer, gpt-6.1-terra medium for standalone testing in an appropriate existing role, and gpt-6.3-astra high for gem-debugger. Follow AGENTS.md for task-specific reasoning and model overrides."
+  - "Keep global settings intact. No automatic commits, no push without explicit user consent."
+  - "The user resumed implementation and requested stopping when the remaining five-hour Codex usage reaches 25%. Check before each specialist and during long stages, and persist the checkpoint when stopping."
+  - "Reuse the cited examples and contracts in feasibility.md. Record exact package versions separately from studied revisions."
+  - "Keep AOT, Win32 bridges, SDL2, D3D8 translation and NACP/NRO. Isolate NX2 differences and keep NX1 and Linux paths intact."
+  - "Store sanitized decisions, versions and run summaries under docs/plan/sh3-nx2-port/evidence/. Keep binaries, game inputs, generated game code, saves and raw logs local outside tracked files."
+  - "For every run record revision, build and artifact hashes, configuration, deadline, last stage, expected and actual results. Stop on failure or timeout and repeat affected checks after correction."
+  - "Use gem-debugger at high for reproducible failures, then return to the owning specialist. Replan if the safe memory paths or desktop GL contract fail."
+assumptions:
+  - "Hardware access is deferred until the user can supply a console or run the tests and return evidence for waves 5 and 6."
+  - "The completed installation and a validated game executable are user-controlled inputs. Neither is required for the probes."
+
+tasks:
+  - id: probes
+    title: Reproducible NX2 toolchain and standalone probes
+    description: Deliver two independently launchable diagnostic packages without requiring any game files.
+    wave: 1
+    agent: gem-implementer
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - Verify a clean repeat build yields both NROs, NACP metadata, ELF maps, hashes, a pinned tool manifest and exact build commands.
+      - Verify compiler definitions and maps select NX2, libounce and the intended static GL stack without accidental POSIX or NX1 driver selection.
+      - Verify the probes have separate logs, flushed stage markers, explicit failure results and bounded test cases.
+      - Verify no NX2 probe path invokes SVC 0x73, 0x74 or 0x77, including on failure.
+    handoff:
+      constraints:
+        - "Prefer isolated project Docker with digest and package pins. Docker Engine 29.0.1 was reachable with elevated access only. Request scoped access when required. Do not rely on WSL or host SDK tools."
+        - "Use Switch2.cmake after validating installation, NX2 selection after project() before common Switch, separate build trees, toolchain CPU/TLS/specs and NX2 portlibs precedence."
+        - "Package memory/thread and SDL2/GL probes separately. Include run instructions, deadlines, logging and stop conditions for the operator."
+      relevant_context: [CMakeLists.txt:25, src/runtime/host.c:45, src/d3d8/gl.h:1]
+      high_risk_signals: [ABI mismatch, prohibited SVC, mixed driver archives]
+      critic_signals: [map provenance, independent launches]
+
+  - id: baseline
+    title: Validate the installed game and establish the reference
+    description: Establish exact input compatibility and a repeatable comparison against the unchanged upstream revision.
+    wave: 2
+    depends_on: [probes]
+    agent: gem-implementer
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - Verify installation completion and a stable local input manifest including data and the upstream-supported sh3.exe of 3338240 bytes with SHA1 aa2aca6dba19bf510c9c2e92eefdc15e98266581, or an explicitly approved and independently validated alternative.
+      - Verify missing or mismatched input blocks production generation with a precise report and leaves the installation unchanged.
+      - Verify reference AOT generation, NX1 and Linux builds on ff483a6 and a Linux reference run yield recorded commands, results, game settings, comparison scenes, peak guest use and known upstream limitations.
+      - Verify the reference records a specific skipped FMV transition, the expected next scene, audio state and return of control.
+    handoff:
+      constraints:
+        - 'Read-only check of C:\Games\Silent Hill 3 - New Edition\sh3.exe found 3338240 bytes and SHA1 68cbde0cc5bcaa8fb7809d1405e59909c50a4b24. All nine expected byte sequences in tools/patch_exe.py matched. Recheck after installation completes.'
+        - "Prefer the upstream-supported executable. For the differing local EXE, the user approved a compatibility investigation covering PE layout, fixed guest addresses, imports, manual functions, AOT generation and reference behavior. Isolated diagnostic generation is allowed within that investigation. Matching patch sites alone do not establish full compatibility. Keep the installation unchanged."
+        - "Use isolated copies and test saves. Record any reference failure as a blocker to the affected comparison."
+      relevant_context: [ff483a6, src/runtime/rt_core.c:135]
+      high_risk_signals: [wrong executable revision]
+      critic_signals: [exact input identity, clean reference]
+
+  - id: integration
+    title: Integrate provisional NX2 paths and preserve existing targets
+    description: Deliver a guarded NX2 candidate build and comparable local results for both existing targets.
+    wave: 3
+    depends_on: [probes, baseline]
+    agent: gem-implementer
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - Verify guest null, gaps, synthetic addresses and out-of-window operations cannot access unrelated host memory while valid 32-bit guest behavior is preserved.
+      - Verify exact-end, one-byte overrun, zero length, repeated commit, overflow, oversized PE and heap class, and exhaustion tests preserve data and allocator state on rejection.
+      - Verify invalid core, priority, thread activity, allocation or GL capability failures are reported without false success, invalid calls or unsafe continuation.
+      - Verify clean generation and NX2 packaging yield a local NRO, ELF map, symbols, deployment layout and hashes tied to the approved inputs and probe configuration.
+      - Verify NX1 and Linux rebuild and Linux comparison scenes show no new regression against ff483a6.
+    handoff:
+      constraints:
+        - "Reuse the probe implementation and documented libounce, loader and graphics contracts, with hardware validity pending. Record the selected provisional guest-memory path and guard failures. Keep the executable, AOT generator and renderer unchanged where possible. Require evidence before widening scope."
+        - "Cover GPTR/GVA, XBOX_PTR, MEM/SMEM, atomic, block and external accesses. Check arithmetic before narrowing, indexing, copying or publishing heap state."
+        - "Honor permitted masks before ini load and verify thread transitions. Reject missing GL capabilities before use. Preserve existing save paths and diagnostic behavior."
+      relevant_context: [src/runtime/host.c:105, src/runtime/rt_core.c:135, src/win32/kernel32.c:349]
+      high_risk_signals: [silent corruption, forbidden SVC, thread races]
+      critic_signals: [bounds coverage, cleanup, source reuse]
+
+  - id: review
+    title: Independent review before launching the game
+    description: Determine whether the exact candidate satisfies the safety and regression requirements for a console run.
+    wave: 4
+    depends_on: [integration]
+    agent: gem-reviewer
+    status: completed
+    retries_used: 0
+    acceptance_criteria:
+      - Verify the reviewed diff, maps and test evidence correspond to the candidate hash and cover memory, SVC reachability, threading, graphics and existing targets.
+      - Verify no unresolved blocking findings remain and corrected candidates have fresh relevant checks and review.
+    handoff:
+      constraints:
+        - "Review only. Return findings to the owner. Distinguish unresolved hardware checks from verified build properties."
+      relevant_context: [ff483a6, docs/plan/sh3-nx2-port/feasibility.md:1]
+      high_risk_signals: [unsafe memory access, incompatible dependencies]
+      critic_signals: [independent evidence, candidate identity]
+
+  - id: probe_evidence
+    title: Confirm the memory, threading and graphics contracts on hardware
+    description: Establish the viable runtime and rendering paths from independent console observations.
+    wave: 5
+    depends_on: [probes]
+    agent: gem-orchestrator
+    status: blocked
+    blocked_reason: Physical Switch 2 access is currently unavailable. Resume when the target is accessible.
+    retries_used: 0
+    acceptance_criteria:
+      - Verify each run records Switch 2 firmware 23.0.1, actual KaiHEN and hbloader versions, donor title and version, driver, launch mode, probe hash and SD log.
+      - Verify an isolated page round trip and the selected guest window preserve permissions, inaccessible gaps, cleanup and thread stack capacity with measured heap headroom.
+      - Verify TLS isolation, legal initial core and priority, CREATE_SUSPENDED, early resume, self and external pause/resume and concurrent progress complete within recorded deadlines.
+      - Verify all 86 entry points resolve, GLSL 430 project shaders link and glClipControl works on desktop GL 4.5+ or 4.3+ with GL_ARB_clip_control.
+      - Verify depth, stencil, formats, depth clamp, polygon mode, asymmetric readback, orientation and repeated presentation match expected pixels without GL errors.
+    handoff:
+      constraints:
+        - "Wait for user confirmation of target versions, donor and physical access. Record syscall hints and actual results separately. Never test forbidden calls."
+        - "Prefer a guarded linear 4 GiB window if measured budget permits. Otherwise prove sparse full-span mappings with distant pages, reversible cleanup and concurrent stacks. Validate the choice against game peaks before acceptance."
+        - "If neither works, stop for a scoped revision covering a bounded buffer with width and range checks across all access paths and measured capacity. No unchecked truncation."
+        - "Log GL identity, profile and extensions. On ordinary SDL context failure isolate EGL/NWindow. After a freeze stop until log and version review. GLES-only results require a separate scoped proposal for shaders, formats, depth and desktop calls."
+      relevant_context: [docs/plan/sh3-nx2-port/feasibility.md:1, src/d3d8/d3d8.c:155, src/d3d8/d3d8_res.c:1]
+      high_risk_signals: [console freeze, heap exhaustion, deadlock]
+      critic_signals: [physical evidence, guarded address coverage, pixel results]
+
+  - id: game_evidence
+    title: Console gameplay acceptance and local handoff
+    description: Document the observed compatibility of the reviewed game build and deliver the tested local package.
+    wave: 6
+    depends_on: [review, probe_evidence]
+    agent: gem-orchestrator
+    status: pending
+    retries_used: 0
+    acceptance_criteria:
+      - Verify two separate launches from hbmenu with a clean exit between them reach the menu and playable control without rebooting the console or interrupting KaiHEN.
+      - Verify input, camera, audio, real-time graphics, in-engine cutscenes, scene transitions, pause, test save, reload and clean exit work.
+      - Verify the inherited FMV skip reaches the recorded next scene with matching audio and return of control without hanging.
+      - Verify matched reference scenes preserve orientation, depth, effects and timing. Verify CRI loops, loading and pause on one core and compare with multicore only if the permitted mask allows multiple cores. Record unavailable modes.
+      - Verify measured free heap, committed bytes and guest high-water values at startup, threads, SDL/GL and repeated level transitions maintain the recorded safety reserve without hangs or progressive exhaustion.
+      - Verify the report links the tested artifact hash to the console configuration, logs, captures, regression table, reproduction steps and inherited limits, with no unexplained regression marked as passing.
+    handoff:
+      constraints:
+        - "Require the physical user run or direct console access and the exact reviewed hash. Revalidate probes for changed platform conditions."
+        - "Protect user saves. Record unsupported modes and untested NX1 hardware explicitly. Restrict conclusions to measured configurations."
+        - "Keep results pending without console evidence. Stop on freeze, corruption or insufficient reserve and return to the responsible milestone."
+      relevant_context: [docs/plan/sh3-nx2-port/feasibility.md:1, ff483a6]
+      high_risk_signals: [save damage, CRI stalls, memory pressure]
+      critic_signals: [on-device evidence, reproducibility]

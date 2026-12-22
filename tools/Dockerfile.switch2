@@ -1,0 +1,22 @@
+# Reproducible project build and Linux regression environment.
+# Build from the repository root with: docker build -f tools/Dockerfile.switch2 -t sh3-nx2-tools:local tools
+FROM docker.io/devkitpro/devkita64:20260219@sha256:1fc388c3a0d34bd2045a6dadcb1020e069d5f876a187fd705de14b4440c00282
+
+RUN dkp-pacman -Sy --noconfirm devkitA64 && \
+    test "$(dkp-pacman -Q devkitA64)" = 'devkitA64 r30-1'
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates curl glslang-tools python3-venv libsdl2-dev \
+    xvfb xauth libgl1-mesa-dri && rm -rf /var/lib/apt/lists/*
+
+# Use the versioned upstream installer, including its repository signing-key check.
+RUN curl -fsSL https://raw.githubusercontent.com/ouncebrew/ounce-devkit/707bcc9f2ce4042bd34eff03b6d3f7eb2670aa2b/install.sh -o /tmp/install.sh && \
+    sh /tmp/install.sh && rm /tmp/install.sh && \
+    test "$(dkp-pacman -Q libounce)" = 'libounce 20261127-1' && \
+    test "$(dkp-pacman -Q ouncevk)" = 'ouncevk 20261123.1-1' && \
+    test "$(dkp-pacman -Q libkaihen)" = 'libkaihen 20261201.1-1' && \
+    test "$(dkp-pacman -Q switch-sdl2)" = 'switch-sdl2 2.28.5-4'
+
+RUN python3 -m venv /opt/sh3-python && \
+    /opt/sh3-python/bin/pip install --no-cache-dir \
+    capstone==5.0.9 unicorn==2.1.4 pillow==13.0.0 pytest==9.2.0 pyyaml==6.0.5

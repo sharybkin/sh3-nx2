@@ -7,7 +7,7 @@
  * the disassembler finds and are indexed backwards, so the lifted copies cannot follow them. */
 static void crt_memmove(void) {
     uint32_t d = ARG(0), s = ARG(1), n = ARG(2);
-    memmove((void *)XBOX_PTR(d), (const void *)XBOX_PTR(s), n);
+    if (n) memmove(GBUF(d, n), GBUF(s, n), n);
     g_eax = d;
     g_esp += 4;  /* ret: cdecl */
 }

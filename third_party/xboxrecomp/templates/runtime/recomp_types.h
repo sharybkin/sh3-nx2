@@ -418,6 +418,13 @@ void recomp_trace_esp(const char *name, const char *tag);
  */
 #define XBOX_PTR(addr) ((uintptr_t)(uint32_t)(addr) + g_xbox_mem_offset)
 
+#ifdef RECOMP_CHECK_BLOCKS
+void recomp_check_rep(uint32_t addr, uint32_t count, unsigned width, int backward);
+#define RECOMP_CHECK_REP recomp_check_rep
+#else
+#define RECOMP_CHECK_REP(addr, count, width, backward) ((void)0)
+#endif
+
 /** Read/write N bytes at a flat Xbox memory address. */
 #define MEM8(addr)   (*(volatile uint8_t  *)XBOX_PTR(addr))
 #define MEM16(addr)  (*(volatile uint16_t *)XBOX_PTR(addr))

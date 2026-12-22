@@ -4,9 +4,13 @@
 #include <pthread.h>
 #include <unistd.h>
 #include "host.h"
+#include "guest_bounds.h"
 #ifdef __SWITCH__
 #include <switch.h>
 #include <netinet/in.h>  /* __nxlink_host */
+#ifdef __SWITCH2__
+#include <SDL2/SDL.h>
+#endif
 #endif
 
 /* ---- register file and runtime globals the generated code links against ---- */
@@ -35,7 +39,11 @@ char rt_game_dir[512] = ".";
 #ifdef __SWITCH__
 /* Off unless launched by nxlink or asked for with log=1 in sh3.ini: writing sh3.log costs an SD card write
  * per line (crashes still go to sh3-crash.log). */
+#ifdef __SWITCH2__
+static int log_on = 1;  /* initial diagnostics precede the launcher and ini */
+#else
 static int log_on;
+#endif
 #endif
 
 void rt_log(const char *fmt, ...) {
@@ -72,6 +80,9 @@ static void dump_icall_trace(FILE *f) {
 static void dump_guest_stack(FILE *f) {
     fprintf(f, "guest stack code addresses:");
     for (uint32_t a = g_esp, n = 0; n < 24 && a < g_esp + 0x2000; a += 4) {
+#ifdef __SWITCH2__
+        if (!nx2_committed(a, 4)) break;
+#endif
         uint32_t v = MEM32(a);
         if (v >= g_xbox_code_lo && v < g_xbox_code_hi) { fprintf(f, " %08X", v); n++; }
     }
@@ -102,7 +113,12 @@ _Noreturn void rt_fatal(const char *fmt, ...) {
         host_backtrace(fileno(outs[i]));
     }
     if (log) fclose(log);
+#ifdef __SWITCH2__
+    /* A failed run can still own borrowed pages and running guest threads. */
+    svcExitProcess();
+#else
     _exit(1);
+#endif
 }
 
 static void on_crash(uintptr_t a) {
@@ -112,9 +128,6 @@ static void on_crash(uintptr_t a) {
 }
 
 /* ---- guest address space: one 4 GB arena, guest VA = offset into it ---- */
-#define GUEST_LOW_GUARD 0x10000u     /* null pointer reads fault */
-#define HEAP_LO 0x10000000u
-#define HEAP_HI 0xF0000000u
 #define HOSTFN_BASE 0xFE000000u      /* synthetic call targets, never dereferenced */
 #define HOSTFN_STRIDE 16u
 
@@ -129,24 +142,23 @@ static uint32_t image_lo, image_hi;  /* the loaded exe */
 typedef struct { uint32_t cls, req, magic, pad; } BlockHdr;
 #define BLOCK_MAGIC 0x53483248u
 static uint32_t heap_top = HEAP_LO, heap_committed = HEAP_LO, free_head[33];
-#define HEAP_COMMIT_STEP (8u << 20)
 static pthread_mutex_t heap_mx = PTHREAD_MUTEX_INITIALIZER;
 
 uint32_t galloc(uint32_t size) {
-    uint32_t cls = 5;
-    while ((1ull << cls) < (uint64_t)size + sizeof(BlockHdr)) cls++;
+    uint32_t cls = guest_class(size, sizeof(BlockHdr));
+    if (!cls) rt_fatal("oversized guest block (%u bytes)", size);
     pthread_mutex_lock(&heap_mx);
     uint32_t blk = free_head[cls];
     if (blk) free_head[cls] = ((BlockHdr *)GPTR(blk))->pad;  /* the free list links through the header */
     else {
-        if ((uint64_t)heap_top + (1ull << cls) > HEAP_HI) rt_fatal("guest heap exhausted (%u bytes)", size);
+        uint32_t next = heap_top, to = heap_committed;
+        if (!guest_grow(cls, &next, &to)) rt_fatal("guest heap exhausted (%u bytes)", size);
         blk = heap_top;
-        heap_top += 1u << cls;
-        if (heap_top > heap_committed) {
-            uint32_t to = (heap_top + HEAP_COMMIT_STEP - 1) & ~(HEAP_COMMIT_STEP - 1);
+        if (to > heap_committed) {
             host_arena_commit(heap_committed, to - heap_committed);
             heap_committed = to;
         }
+        heap_top = next;
     }
     pthread_mutex_unlock(&heap_mx);
     BlockHdr *h = GPTR(blk);
@@ -156,8 +168,10 @@ uint32_t galloc(uint32_t size) {
 }
 
 static BlockHdr *hdr(uint32_t va) {
-    BlockHdr *h = GPTR(va - sizeof(BlockHdr));
-    if (va < HEAP_LO || h->magic != BLOCK_MAGIC) rt_fatal("bad guest heap pointer %08X", va);
+    if (va < HEAP_LO + sizeof(BlockHdr) || va >= HEAP_HI) rt_fatal("bad guest heap pointer %08X", va);
+    BlockHdr *h = GBUF(va - sizeof(BlockHdr), sizeof(BlockHdr));
+    if (h->magic != BLOCK_MAGIC || h->cls < 5 || h->cls >= 32 ||
+        h->req > (1u << h->cls) - sizeof(BlockHdr)) rt_fatal("bad guest heap header %08X", va);
     return h;
 }
 
@@ -198,7 +212,12 @@ void gfree(uint32_t va) {
 }
 
 uint32_t gsize(uint32_t va) { return hdr(va)->req; }
-uint32_t rt_heap_used(void) { return heap_top - HEAP_LO; }
+uint32_t rt_heap_used(void) {
+    pthread_mutex_lock(&heap_mx);
+    uint32_t bytes = heap_top - HEAP_LO;
+    pthread_mutex_unlock(&heap_mx);
+    return bytes;
+}
 
 uint32_t grealloc(uint32_t va, uint32_t size) {
     if (!va) return galloc(size);
@@ -303,7 +322,7 @@ void recomp_trace_exit(const char *name, uint32_t va) {
     snap_write("oracle_out.snap");
     fclose(oracle_calls);
     rt_log("oracle: wrote oracle_out.snap, stopping");
-    _exit(0);
+        rt_exit(0);
 }
 
 void recomp_trace_esp(const char *name, const char *tag) { (void)name; (void)tag; }
@@ -413,24 +432,51 @@ static recomp_func_t find_bridge(const char *name) {
 static uint32_t load_exe(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) rt_fatal("cannot open %s/%s", rt_game_dir, path);
-    fseek(f, 0, SEEK_END);
+    if (fseek(f, 0, SEEK_END)) rt_fatal("cannot seek %s", path);
     long n = ftell(f);
+    if (n < 4096 || n > UINT32_MAX) rt_fatal("invalid executable length");
+#ifdef __SWITCH2__
+    if (n != SH3_EXE_SIZE) rt_fatal("sh3.exe size differs from AOT input");
+#endif
     uint8_t *d = malloc(n);
+    if (!d) rt_fatal("cannot allocate executable");
     fseek(f, 0, SEEK_SET);
     if (fread(d, 1, n, f) != (size_t)n) rt_fatal("cannot read %s", path);
     fclose(f);
 
-    const uint8_t *pe = d + rd32(d + 0x3C), *opt = pe + 24;
+#ifdef __SWITCH2__
+    u8 digest[32];
+    char hex[65];
+    sha256CalculateHash(digest, d, n);
+    for (unsigned i = 0; i < sizeof digest; i++) snprintf(hex + 2*i, 3, "%02x", digest[i]);
+    if (strcmp(hex, SH3_EXE_SHA256)) rt_fatal("sh3.exe differs from AOT input (%s)", hex);
+#endif
+    uint32_t offset = rd32(d + 0x3C);
+    if (memcmp(d, "MZ", 2) || !guest_span(offset, 24 + 112, n)) rt_fatal("invalid PE offset");
+    const uint8_t *pe = d + offset, *opt = pe + 24;
+    unsigned nsec = pe[6] | pe[7] << 8, optlen = pe[20] | pe[21] << 8;
+    if (memcmp(pe, "PE\0\0", 4) || optlen < 112 || opt[0] != 0x0b || opt[1] != 1 ||
+        !guest_span((size_t)offset + 24 + optlen, nsec * 40, n) || offset + 24 + 112 > 4096)
+        rt_fatal("invalid PE headers");
+    uint32_t image_size = rd32(opt + 56);
+    if (rd32(opt + 28) < GUEST_LOW_GUARD || image_size < 4096 ||
+        !guest_span(rd32(opt + 28), image_size, HEAP_LO) || rd32(opt + 16) >= image_size)
+        rt_fatal("invalid PE image range");
+    const uint8_t *sec = opt + optlen;
+    for (unsigned i = 0; i < nsec; i++) {
+        const uint8_t *s = sec + i * 40;
+        if (!guest_span(rd32(s + 12), rd32(s + 8), image_size) ||
+            (rd32(s + 16) && !guest_span(rd32(s + 20), rd32(s + 16), n)))
+            rt_fatal("invalid PE section %u", i);
+    }
     uint32_t base = rd32(opt + 28), entry = base + rd32(opt + 16);
     image_lo = base;
     image_hi = base + rd32(opt + 56);  /* SizeOfImage */
     host_arena_commit(base, image_hi - base);
     memcpy(GPTR(base), d, 0x1000);  /* PE headers: the CRT checks its own MZ/PE signature */
-    unsigned nsec = pe[6] | pe[7] << 8;
-    const uint8_t *sec = opt + (pe[20] | pe[21] << 8);
     for (unsigned i = 0; i < nsec; i++, sec += 40) {
         uint32_t vs = rd32(sec + 8), va = base + rd32(sec + 12), rs = rd32(sec + 16), ro = rd32(sec + 20);
-        memcpy(GPTR(va), d + ro, rs < vs ? rs : vs);
+        if (rs && vs) memcpy(GPTR(va), d + ro, rs < vs ? rs : vs);
         if (!memcmp(sec, ".text", 6)) { g_xbox_code_lo = va; g_xbox_code_hi = va + vs; }
     }
     free(d);
@@ -486,15 +532,33 @@ void rt_game_setup(void) {
     if (cover_from >= 0) cover = calloc((g_xbox_code_hi - g_xbox_code_lo) / 8 + 1, 1);
 }
 
+#ifdef __SWITCH2__
+static int exit_status;
+static __thread int game_owner;
+
+_Noreturn void rt_exit(int code) {
+    if (!game_owner) rt_fatal("process exit from guest worker");
+    rt_stop_timers();
+    host_join_others();
+    if (host_workers() != 1) rt_fatal("live guest workers on exit; ending process");
+    exit_status = code;
+    SDL_Quit();
+    host_thread_exit();
+}
+#endif
+
 /* The game runs on a thread of its own: lifted code recurses as deep as the guest and the main
  * thread's stack is not ours to size on every platform. */
 static void game_thread(void *unused) {
     (void)unused;
+#ifdef __SWITCH2__
+    game_owner = 1;
+#endif
     rt_thread_init_main(1u << 20);
     launcher_run();
     xbe_entry_point();
     rt_log("entry point returned");
-    exit(0);
+    rt_exit(0);
 }
 
 int main(int argc, char **argv) {
@@ -516,8 +580,20 @@ int main(int argc, char **argv) {
     if (getenv("SH3_ORACLE")) sscanf(getenv("SH3_ORACLE"), "%x,%u", &oracle_va, &oracle_nth);
 
     host_crash_handlers(on_crash);
+#ifdef __SWITCH2__
+    nx2_init();
+#endif
     arena_init();
     recomp_dispatch_init();
+#ifdef __SWITCH2__
+    HostThread *game = host_thread_start(game_thread, NULL, 16u << 20);
+    host_thread_join(game, UINT64_MAX);
+    if (host_workers()) rt_fatal("guest worker active at shutdown; ending process");
+    nx2_release();
+    rt_log("guest window released; returning to loader");
+    return exit_status;
+#else
     host_thread_start(game_thread, NULL, 16u << 20);
     for (;;) sleep(1000);
+#endif
 }

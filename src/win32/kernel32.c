@@ -9,6 +9,10 @@
 #include <sys/stat.h>
 #include <signal.h>
 #include <ctype.h>
+#include <limits.h>
+#ifdef __SWITCH2__
+#include <stdatomic.h>
+#endif
 
 #define INVALID_HANDLE 0xFFFFFFFFu
 #define ERROR_FILE_NOT_FOUND 2
@@ -372,6 +376,7 @@ static uint32_t spawn(void (*fn)(void *), void *arg, uint32_t stack_size, int su
     o->suspended = suspended;
     o->exit_code = 0x103;  /* STILL_ACTIVE */
     Spawn *s = malloc(sizeof *s);
+    if (!s) rt_fatal("guest thread allocation");
     *s = (Spawn){fn, arg, stack_size ? stack_size : 1u << 20, h};
     host_thread_start(spawn_main, s, 8u << 20);  /* host stack: lifted code recurses as deep as the guest */
     return h;
@@ -389,6 +394,7 @@ static void guest_thread(void *p) {
 
 WINAPI(CreateThread, "CreateThread", 6) {
     GuestStart *g = malloc(sizeof *g);
+    if (!g) rt_fatal("guest entry allocation");
     *g = (GuestStart){ARG(2), ARG(3), 1};
     uint32_t h = spawn(guest_thread, g, ARG(1), (ARG(4) & 4) != 0);  /* CREATE_SUSPENDED */
     if (ARG(5)) MEM32(ARG(5)) = obj(h)->tid;
@@ -411,10 +417,15 @@ WINAPI(ResumeThread, "ResumeThread", 1) {
     if (!o) return 0xFFFFFFFFu;
     pthread_mutex_lock(&obj_mx);
     uint32_t prev = o->suspended;
-    int wake = prev && --o->suspended == 0 && o->started;
+    int wake = prev && --o->suspended == 0 && o->started && !o->signaled;
     pthread_cond_broadcast(&obj_cv);  /* threads created suspended wait on the condition */
+#ifdef __SWITCH2__
+    if (wake) host_thread_resume(o->thread);
+    pthread_mutex_unlock(&obj_mx);
+#else
     pthread_mutex_unlock(&obj_mx);
     if (wake) host_thread_resume(o->thread);
+#endif
     return prev;
 }
 WINAPI(SuspendThread, "SuspendThread", 1) {
@@ -423,6 +434,12 @@ WINAPI(SuspendThread, "SuspendThread", 1) {
     pthread_mutex_lock(&obj_mx);
     uint32_t prev = o->suspended++;
     int park = !prev && o->started && !o->signaled;
+#ifdef __SWITCH2__
+    if (park && o->thread != host_thread_self()) {
+        host_thread_pause(o->thread);
+        park = 0;
+    }
+#endif
     pthread_mutex_unlock(&obj_mx);
     if (park) host_thread_pause(o->thread);
     return prev;
@@ -552,13 +569,26 @@ static MmTimer mm_timers[64];
 static pthread_mutex_t mm_mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t mm_cv = PTHREAD_COND_INITIALIZER;
 static int mm_thread_up;
+#ifdef __SWITCH2__
+static atomic_bool mm_stopping;
+
+void rt_stop_timers(void) {
+    atomic_store(&mm_stopping, true);
+}
+#endif
 
 static void mm_timer_thread(void *unused) {
     (void)unused;
     pthread_mutex_lock(&mm_mx);
     for (;;) {
+#ifdef __SWITCH2__
+        if (atomic_load(&mm_stopping)) break;
+#endif
         uint64_t now = now_ns(), next = now + 100000000ull;
         for (uint32_t i = 1; i < 64; i++) {
+#ifdef __SWITCH2__
+            if (atomic_load(&mm_stopping)) break;
+#endif
             MmTimer *t = &mm_timers[i];
             if (!t->live) continue;
             if (t->due <= now) {
@@ -578,9 +608,13 @@ static void mm_timer_thread(void *unused) {
         ts.tv_nsec = abs_ns % 1000000000ull;
         pthread_cond_timedwait(&mm_cv, &mm_mx, &ts);
     }
+    pthread_mutex_unlock(&mm_mx);
 }
 WINAPI(timeSetEvent, "timeSetEvent", 5) {
     pthread_mutex_lock(&mm_mx);
+#ifdef __SWITCH2__
+    if (atomic_load(&mm_stopping)) { pthread_mutex_unlock(&mm_mx); return 0; }
+#endif
     if (!mm_thread_up) {
         pthread_condattr_t ca;
         pthread_condattr_init(&ca);
@@ -663,7 +697,7 @@ static uint32_t file_io(int write) {
     if (ov) fseeko(o->f, MEM32(ov + 8) | (off_t)MEM32(ov + 12) << 32, SEEK_SET);
     off_t at = ftello(o->f);
     size_t n;
-    if (write) n = fwrite(GPTR(ARG(1)), 1, ARG(2), o->f);
+    if (write) n = ARG(2) ? fwrite(GBUF(ARG(1), ARG(2)), 1, ARG(2), o->f) : 0;
     else {
         /* Never ask fread for more than the file holds: at the end of the file the C library zeroed the front of
          * the destination buffer, and the game reads a save a second time at EOF (expecting 0 bytes and its
@@ -674,7 +708,7 @@ static uint32_t file_io(int write) {
         size_t want = ARG(2);
         if (at >= end) want = 0;
         else if ((uint64_t)(end - at) < want) want = (size_t)(end - at);
-        n = want ? fread(GPTR(ARG(1)), 1, want, o->f) : 0;
+        n = want ? fread(GBUF(ARG(1), want), 1, want, o->f) : 0;
     }
     if (write) fflush(o->f);
     if (ARG(3)) MEM32(ARG(3)) = (uint32_t)n;
@@ -752,7 +786,7 @@ WINAPI(GetFullPathNameA, "GetFullPathNameA", 4) {
     else snprintf(full, sizeof full, "C:\\SH3\\%s", in + (in[0] == '\\'));
     uint32_t n = strlen(full);
     if (n + 1 > ARG(1)) return n + 1;
-    strcpy(GPTR(ARG(2)), full);
+    strcpy(GBUF(ARG(2), n + 1), full);
     if (ARG(3)) {
         char *slash = strrchr(GPTR(ARG(2)), '\\');
         MEM32(ARG(3)) = slash ? GVA(slash + 1) : ARG(2);
@@ -767,11 +801,11 @@ WINAPI(GetDriveTypeA, "GetDriveTypeA", 1) {
 }
 WINAPI(GetLogicalDrives, "GetLogicalDrives", 0) { return 0x4 | 0x8; }  /* C: and D: */
 WINAPI(GetVolumeInformationA, "GetVolumeInformationA", 8) {
-    if (ARG(1) && ARG(2)) snprintf(GPTR(ARG(1)), ARG(2), "SH3");
+    if (ARG(1) && ARG(2)) snprintf(GBUF(ARG(1), ARG(2)), ARG(2), "SH3");
     if (ARG(3)) MEM32(ARG(3)) = 0x53483300u;
     if (ARG(4)) MEM32(ARG(4)) = 255;
     if (ARG(5)) MEM32(ARG(5)) = 0;
-    if (ARG(6) && ARG(7)) snprintf(GPTR(ARG(6)), ARG(7), "NTFS");
+    if (ARG(6) && ARG(7)) snprintf(GBUF(ARG(6), ARG(7)), ARG(7), "NTFS");
     return 1;
 }
 WINAPI(GetDiskFreeSpaceExA, "GetDiskFreeSpaceExA", 4) {
@@ -859,8 +893,9 @@ WINAPI(MapViewOfFile, "MapViewOfFile", 5) {
     Obj *m = obj(ARG(0)), *f = m ? obj(m->map_file) : NULL;
     if (!f || !f->f) return 0;
     struct stat st;
-    fstat(fileno(f->f), &st);
-    off_t off = ARG(3) | (off_t)ARG(2) << 32;
+    if (fstat(fileno(f->f), &st) || st.st_size < 0) return 0;
+    uint64_t off = ARG(3) | (uint64_t)ARG(2) << 32;
+    if (off > (uint64_t)st.st_size || (!ARG(4) && st.st_size - off > UINT32_MAX)) return 0;
     uint32_t n = ARG(4) ? ARG(4) : (uint32_t)(st.st_size - off);
     uint32_t va = galloc(n);
     fseeko(f->f, off, SEEK_SET);
@@ -887,7 +922,9 @@ WINAPI(mmioOpenA, "mmioOpenA", 3) {
         if (rt_trace) rt_log("  mmioOpen %s -> %s", GSTR(ARG(0)), f ? "ok" : "FAILED");
         if (!f) { if (info) MEM32(info + 12) = 257; return 0; }  /* MMIOERR_CANNOTOPEN */
         fseek(f, 0, SEEK_END);
-        size = (uint32_t)ftell(f);
+        long length = ftell(f);
+        if (length < 0 || length > UINT32_MAX) { fclose(f); return 0; }
+        size = (uint32_t)length;
         fseek(f, 0, SEEK_SET);
         base = galloc(size ? size : 1);
         owned = 1;
@@ -909,7 +946,10 @@ WINAPI(mmioRead, "mmioRead", 3) {
     Mmio *m = MMIO_OF(ARG(0));
     if (!m) return 0xFFFFFFFFu;
     uint32_t n = ARG(2) < m->size - m->pos ? ARG(2) : m->size - m->pos;
-    memcpy(GPTR(ARG(1)), GPTR(m->base + m->pos), n);
+    if (n) {
+        if (m->pos > UINT32_MAX - m->base) return 0xFFFFFFFFu;
+        memcpy(GBUF(ARG(1), n), GBUF(m->base + m->pos, n), n);
+    }
     m->pos += n;
     return n;
 }
@@ -1029,7 +1069,7 @@ WINAPI(GlobalMemoryStatus, "GlobalMemoryStatus", 1) {
 /* ---- process, modules, resources ---- */
 WINAPI(GetLastError, "GetLastError", 0) { return last_error; }
 WINAPI(SetLastError, "SetLastError", 1) { last_error = ARG(0); return 0; }
-WINAPI(TerminateProcess, "TerminateProcess", 2) { rt_log("TerminateProcess(%u)", ARG(1)); exit(ARG(1)); }
+WINAPI(TerminateProcess, "TerminateProcess", 2) { rt_log("TerminateProcess(%u)", ARG(1)); rt_exit(ARG(1)); }
 WINAPI(FatalAppExitA, "FatalAppExitA", 2) { rt_fatal("FatalAppExit: %s", GSTR(ARG(1))); }
 WINAPI(SetUnhandledExceptionFilter, "SetUnhandledExceptionFilter", 1) { return 0; }
 WINAPI(UnhandledExceptionFilter, "UnhandledExceptionFilter", 1) { return 1; }
@@ -1054,7 +1094,7 @@ WINAPI(SetStdHandle, "SetStdHandle", 2) { return 1; }
 WINAPI(GetFileType, "GetFileType", 1) { Obj *o = obj(ARG(0)); return o && o->f ? 1 : 0; }  /* FILE_TYPE_DISK */
 WINAPI(SetHandleCount, "SetHandleCount", 1) { return ARG(0); }
 WINAPI(GetModuleFileNameA, "GetModuleFileNameA", 3) {
-    snprintf(GPTR(ARG(1)), ARG(2), "C:\\SH3\\sh3.exe");
+    snprintf(GBUF(ARG(1), ARG(2)), ARG(2), "C:\\SH3\\sh3.exe");
     return strlen(GSTR(ARG(1)));
 }
 WINAPI(GetCurrentDirectoryA, "GetCurrentDirectoryA", 2) {
@@ -1063,7 +1103,7 @@ WINAPI(GetCurrentDirectoryA, "GetCurrentDirectoryA", 2) {
     return 6;
 }
 WINAPI(SetCurrentDirectoryA, "SetCurrentDirectoryA", 1) { return 1; }
-WINAPI(ExitProcess, "ExitProcess", 1) { rt_log("ExitProcess(%u)", ARG(0)); exit(ARG(0)); }
+WINAPI(ExitProcess, "ExitProcess", 1) { rt_log("ExitProcess(%u)", ARG(0)); rt_exit(ARG(0)); }
 WINAPI(OutputDebugStringA, "OutputDebugStringA", 1) { rt_log("debug: %s", GSTR(ARG(0))); return 0; }
 WINAPI(IsProcessorFeaturePresent, "IsProcessorFeaturePresent", 1) { return 0; }
 WINAPI(GetStartupInfoA, "GetStartupInfoA", 1) {
@@ -1149,8 +1189,17 @@ WINAPI(RaiseException, "RaiseException", 4) {
 
 /* ---- strings and locale ---- */
 WINAPI(lstrlenA, "lstrlenA", 1) { return ARG(0) ? strlen(GSTR(ARG(0))) : 0; }
-WINAPI(lstrcpyA, "lstrcpyA", 2) { strcpy(GPTR(ARG(0)), GSTR(ARG(1))); return ARG(0); }
-WINAPI(lstrcatA, "lstrcatA", 2) { strcat(GPTR(ARG(0)), GSTR(ARG(1))); return ARG(0); }
+WINAPI(lstrcpyA, "lstrcpyA", 2) {
+    const char *s = GSTR(ARG(1));
+    strcpy(GBUF(ARG(0), strlen(s) + 1), s);
+    return ARG(0);
+}
+WINAPI(lstrcatA, "lstrcatA", 2) {
+    const char *s = GSTR(ARG(1));
+    size_t n = strlen(GSTR(ARG(0))) + strlen(s) + 1;
+    strcat(GBUF(ARG(0), n), s);
+    return ARG(0);
+}
 WINAPI(lstrcmpiA, "lstrcmpiA", 2) { return strcasecmp(GSTR(ARG(0)), GSTR(ARG(1))); }
 WINAPI(GetACP, "GetACP", 0) { return 1252; }
 WINAPI(GetOEMCP, "GetOEMCP", 0) { return 437; }
@@ -1194,18 +1243,30 @@ static unsigned case_map(unsigned c, uint32_t flags) {
     if ((flags & 0x200) && (ctype1(c) & 1)) return c < 128 ? (unsigned)tolower(c) : c + 0x20;  /* LCMAP_LOWERCASE */
     return c;
 }
-static unsigned str_ch(uint32_t s, int i, int wide) { return wide ? *(uint16_t *)GPTR(s + 2 * i) : *(uint8_t *)GPTR(s + i); }
+static unsigned str_ch(uint32_t s, int i, int wide) { return wide ? *(uint16_t *)GPTR(s + 2u * i) : *(uint8_t *)GPTR(s + i); }
 static int str_len(uint32_t s, int32_t n, int wide) {
+#ifdef __SWITCH2__
+    unsigned width = wide ? 2 : 1;
+    if (n >= 0) {
+        GBUF(s, (size_t)n * width);
+        return n;
+    }
+    size_t count = nx2_string_bytes(s, width) / width;
+    if (count > INT_MAX) rt_fatal("guest string length exceeds INT_MAX");
+    return count;
+#else
     if (n >= 0) return n;
     int i = 0;
     while (str_ch(s, i, wide)) i++;
     return i + 1;
+#endif
 }
 /* GetStringType(A: lcid first, W: no lcid) */
 static uint32_t string_type(uint32_t type, uint32_t s, int32_t n, uint32_t out, int wide) {
     if (type != 1) return 0;
     n = str_len(s, n, wide);
-    for (int i = 0; i < n; i++) *(uint16_t *)GPTR(out + 2 * i) = ctype1(str_ch(s, i, wide));
+    uint16_t *result = GBUF(out, (size_t)n * 2);
+    for (int i = 0; i < n; i++) result[i] = ctype1(str_ch(s, i, wide));
     return 1;
 }
 WINAPI(GetStringTypeA, "GetStringTypeA", 5) { return string_type(ARG(1), ARG(2), ARG(3), ARG(4), 0); }
@@ -1214,9 +1275,10 @@ static uint32_t lcmap(uint32_t flags, uint32_t s, int32_t n, uint32_t out, uint3
     n = str_len(s, n, wide);
     if (!cap) return n;
     if ((uint32_t)n > cap) { last_error = 122; return 0; }
+    GBUF(out, (size_t)n * (wide ? 2 : 1));
     for (int i = 0; i < n; i++) {
         unsigned c = case_map(str_ch(s, i, wide), flags);
-        if (wide) *(uint16_t *)GPTR(out + 2 * i) = c; else *(uint8_t *)GPTR(out + i) = c;
+        if (wide) *(uint16_t *)GPTR(out + 2u * i) = c; else *(uint8_t *)GPTR(out + i) = c;
     }
     return n;
 }
@@ -1238,7 +1300,7 @@ WINAPI(GetThreadLocale, "GetThreadLocale", 0) { return 0x409; }
 WINAPI(GetLocaleInfoA, "GetLocaleInfoA", 4) {
     const char *v = (ARG(1) & 0xFFF) == 0x1004 ? "1252" : (ARG(1) & 0xFFF) == 0x0B ? "437" : "";
     if (!ARG(3)) return strlen(v) + 1;
-    snprintf(GPTR(ARG(2)), ARG(3), "%s", v);
+    snprintf(GBUF(ARG(2), ARG(3)), ARG(3), "%s", v);
     return strlen(v) + 1;
 }
 WINAPI(GetLocaleInfoW, "GetLocaleInfoW", 4) {
@@ -1249,19 +1311,22 @@ WINAPI(GetLocaleInfoW, "GetLocaleInfoW", 4) {
 }
 /* Code pages as Latin-1: byte value == code point. */
 WINAPI(MultiByteToWideChar, "MultiByteToWideChar", 6) {
-    const uint8_t *s = GPTR(ARG(2));
-    int n = (int32_t)ARG(3) < 0 ? (int)strlen((const char *)s) + 1 : (int)ARG(3);
+    int n = str_len(ARG(2), ARG(3), 0);
     if (!ARG(5)) return n;
     if (n > (int)ARG(5)) n = ARG(5);
-    for (int i = 0; i < n; i++) ((uint16_t *)GPTR(ARG(4)))[i] = s[i];
+    if (n <= 0) return n;
+    const uint8_t *s = GBUF(ARG(2), (size_t)n);
+    uint16_t *out = GBUF(ARG(4), (size_t)n * 2);
+    for (int i = 0; i < n; i++) out[i] = s[i];
     return n;
 }
 WINAPI(WideCharToMultiByte, "WideCharToMultiByte", 8) {
-    const uint16_t *s = GPTR(ARG(2));
-    int n = (int)ARG(3);
-    if (n < 0) { n = 0; while (s[n]) n++; n++; }
+    int n = str_len(ARG(2), ARG(3), 1);
     if (!ARG(5)) return n;
     if (n > (int)ARG(5)) n = ARG(5);
-    for (int i = 0; i < n; i++) ((uint8_t *)GPTR(ARG(4)))[i] = s[i] < 256 ? s[i] : '?';
+    if (n <= 0) return n;
+    const uint16_t *s = GBUF(ARG(2), (size_t)n * 2);
+    uint8_t *out = GBUF(ARG(4), (size_t)n);
+    for (int i = 0; i < n; i++) out[i] = s[i] < 256 ? s[i] : '?';
     return n;
 }

@@ -175,6 +175,42 @@ cmake -S . -B build/linux -G Ninja && cmake --build build/linux    # Linux build
 build/linux/sh3 game
 ```
 
+## Nintendo Switch 2 (KaiHEN candidate)
+
+This target uses libounce, SDL2 and static OunceVK OpenGL. The build targets firmware 23.0.1 with KaiHEN.
+Local cross-builds and Linux regression checks are possible now; console memory, graphics and gameplay
+compatibility are pending device tests.
+
+Build using the pinned Docker toolchain. Copy your original, unpatched PC `sh3.exe` to `game/sh3.exe` first.
+The generator records the input SHA-256 and size, and the Switch 2 build and runtime check that identity.
+Use the same executable when preparing the SD card. The game data is needed at runtime.
+
+On Linux/macOS, from the repository root:
+
+```sh
+docker build -f tools/Dockerfile.switch2 -t sh3-nx2-tools:local tools
+docker run --rm -v "$PWD:/src" -w /src -e PYTHON=/opt/sh3-python/bin/python3 sh3-nx2-tools:local sh tools/regen.sh
+docker run --rm -v "$PWD:/src" -w /src sh3-nx2-tools:local sh tools/build-switch2.sh probes
+docker run --rm -v "$PWD:/src" -w /src sh3-nx2-tools:local sh tools/build-switch2.sh game
+```
+
+On Windows PowerShell, replace the `-v "$PWD:/src"` arguments with `--mount "type=bind,source=$($PWD.Path),target=/src"`.
+The resulting game is `build/switch2-game/sh3-nx2.nro`; the two independent diagnostics are
+`build/switch2-probes/sh3-memory.nro` and `sh3-gl.nro`. ELF symbols, maps and SHA-256 manifests stay alongside the builds.
+
+Prepare the SD card using your existing PC game installation:
+
+```sh
+python tools/make_sd.py /path/to/sd --target switch2 --game "/path/to/Silent Hill 3"
+```
+
+The script validates the executable and NRO checksums and lays out the three NROs under `/switch/`.
+On the Switch 2, open the KaiHEN homebrew menu in full-memory application mode. Run `sh3-memory` first,
+then run `sh3-gl` separately. Both must write `PASS` to their corresponding logs in `/switch/` before trying
+the game. If either freezes or exits unexpectedly, preserve `sh3-memory.log` or `sh3-gl.log` and the last stage reached
+for debugging. Only after both probes pass, launch `/switch/sh3-nx/sh3-nx2.nro` with the matching executable and data.
+The game writes diagnostics to `/switch/sh3-nx/sh3.log` and `sh3-crash.log`.
+
 ## How it works
 
 - **The game's code is translated, not emulated.** `tools/regen.sh` wraps the PE as an XBE for

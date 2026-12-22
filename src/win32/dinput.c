@@ -352,7 +352,7 @@ static uint32_t pad_pov(SDL_GameController *c) {  /* hundredths of a degree cloc
  * dwFlags) names an object by GUID and/or type and instance, and where its value goes. */
 static void pad_state(uint32_t dev, uint32_t out, uint32_t size) {
     SDL_GameController *c = get_pad();
-    memset(GPTR(out), 0, size);
+    memset(GBUF(out, size), 0, size);
     uint32_t fmt = DEV_FORMAT(dev), n = fmt ? MEM32(fmt + 16) : 0, objs = fmt ? MEM32(fmt + 20) : 0;
     int next[3] = {0, 0, 0};
     for (uint32_t i = 0; i < n; i++) {
@@ -364,12 +364,12 @@ static void pad_state(uint32_t dev, uint32_t out, uint32_t size) {
             else if (guid == 0xA36D02F2u || (!guid && (type & 0x10))) kind = OBJ_POV;
             else if (!guid && (type & 0x3)) kind = OBJ_AXIS;
             else {  /* Rx, Ry, sliders: not on this pad, so at rest (zero would be full deflection) */
-                if (ofs + 4 <= size && (type & 0x3)) MEM32(out + ofs) = axis(dev, 0);
+                if (size >= 4 && ofs <= size - 4 && (type & 0x3)) MEM32(out + ofs) = axis(dev, 0);
                 continue;
             }
             inst = (type & 0xFFFF00u) == 0xFFFF00u ? next[kind]++ : (int)((type >> 8) & 0xFFFF);
         }
-        if (ofs + 4 > size) continue;
+        if (size < 4 || ofs > size - 4) continue;
         if (kind == OBJ_AXIS) MEM32(out + ofs) = inst < 4 ? (uint32_t)pad_axis(c, dev, inst) : axis(dev, 0);
         else if (kind == OBJ_BUTTON) *(uint8_t *)GPTR(out + ofs) = pad_button(c, inst) ? 0x80 : 0;
         else MEM32(out + ofs) = inst == 0 ? pad_pov(c) : 0xFFFFFFFFu;
@@ -402,12 +402,12 @@ METHOD(dev_GetDeviceState, 3) {
     if (kind == DEV_KEYBOARD) {
         int n;
         const uint8_t *k = SDL_GetKeyboardState(&n);
-        memset(GPTR(out), 0, size);
+        memset(GBUF(out, size), 0, size);
         int scripted = getenv("SH3_KEYS") != NULL;  /* a scripted run ignores the real keyboard */
         for (int i = 0; i < n; i++)
             if ((scripted ? scripted_key(i) : k[i]) && dik[i] && dik[i] < size) *(uint8_t *)GPTR(out + dik[i]) = 0x80;
     } else if (kind == DEV_PAD) pad_state(THIS, out, size);
-    else memset(GPTR(out), 0, size);
+    else memset(GBUF(out, size), 0, size);
     return 0;
 }
 
