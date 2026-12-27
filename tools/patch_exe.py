@@ -21,6 +21,10 @@ def call(at, target):
     return b'\xE8' + struct.pack('<i', target - (at + 5))
 
 
+def jump(at, target):
+    return b'\xE9' + struct.pack('<i', target - (at + 5))
+
+
 # (va, original bytes, replacement, what)
 PATCHES = [
     (0x41BB2D, p32(0x68E6D4), p32(ZERO), 'black bars at the sides of the screen'),
@@ -32,6 +36,7 @@ PATCHES = [
     (0x5F1D15, bytes.fromhex('d959e8d9c0'), call(0x5F1D15, CAVE_HEALTH), 'health indicator position'),
     (0x5E82FD, b'\x6a\x00', b'\x6a\x01', 'pause menu box: alpha blending on'),
     (0x5E8390, p32(0xFF000000), p32(0x00000000), 'pause menu box: fully transparent'),
+    (0x5F0A3E, bytes.fromhex('6818886900'), jump(0x5F0A3E, 0x5F0A68), 'keep saved display settings on startup'),
 ]
 
 

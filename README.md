@@ -154,6 +154,10 @@ to move and turn, Space for action, Return / Escape to confirm / cancel.
 | `log=1` | write `sh3.log` next to the NRO, for bug reports (off by default: it costs an SD card write per line). Crashes always go to `sh3-crash.log` |
 | `trace=1` | with `log=1`, log every Windows call the game makes (very slow) |
 
+The game's **Rendering Resolution** in Options > Screen Settings is independent of the launcher's screen
+resolution. Select the desired texture/render size and confirm Save changes. The port saves the applied size
+immediately to `savedata/disp.ini` and preserves that file at startup.
+
 ## Building the NRO
 
 You need the game (step 1 of [How to install](#how-to-install)): the code generator reads `sh3.exe`, applies the

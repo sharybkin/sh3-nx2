@@ -32,6 +32,29 @@ void sub_00416AE0(void) { ARG(0) = rt_res_w; ARG(1) = rt_res_h; sub_00416AE0_gen
 extern void sub_00416B70_gen(void);
 void sub_00416B70(void) { ARG(0) = rt_res_w; ARG(1) = rt_res_h; sub_00416B70_gen(); }  /* set 2D size (w, h) */
 
+/* Persist a rendering resolution accepted by the options menu after the renderer has applied it. */
+extern void sub_00402E00_gen(void);
+void sub_00402E00(void) {
+    uint32_t from = MEM32(g_esp), w = ARG(0), h = ARG(1);
+    int changed = w != MEM32(0x72BFD0) || h != MEM32(0x72BFD4);
+    sub_00402E00_gen();
+    if (from != 0x5E5DA7u || g_eax || !changed || w != MEM32(0x72BFD0) || h != MEM32(0x72BFD4)) return;
+
+    uint32_t eax = g_eax, ecx = g_ecx, edx = g_edx;
+    uint32_t esp = g_esp, ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp, seh_ebp = g_seh_ebp;
+    int fp_top = g_fp_top, fp_cmp = g_fp_cmp, df = g_df;
+    uint16_t fp_control = g_fp_control_word, fp_cc = g_fp_cc;
+    double fp_stack[8];
+    memcpy(fp_stack, g_fp_stack, sizeof fp_stack);
+    g_df = 0;
+    guest_call(0x5F0A80u, 0, NULL, 0);
+    g_eax = eax; g_ecx = ecx; g_edx = edx;
+    g_esp = esp; g_ebx = ebx; g_esi = esi; g_edi = edi; g_ebp = ebp; g_seh_ebp = seh_ebp;
+    g_fp_top = fp_top; g_fp_cmp = fp_cmp; g_df = df;
+    g_fp_control_word = fp_control; g_fp_cc = fp_cc;
+    memcpy(g_fp_stack, fp_stack, sizeof fp_stack);
+}
+
 /* The camera's projection scales, returned in ST(0): horizontal (0x43AB80) and vertical (0x43ABC0). Gameplay
  * widens the view (hor+); a cutscene (0x81FAB5) keeps its 4:3 width and loses some height instead. The
  * picked-up item and the mouse cursor (calls returning to 0x599C29, 0x4DDB98) keep the 4:3 width. */
@@ -116,6 +139,7 @@ recomp_func_t recomp_lookup_manual(uint32_t va) {
     case 0x00419760u: return sub_00419760;
     case 0x00416AE0u: return sub_00416AE0;
     case 0x00416B70u: return sub_00416B70;
+    case 0x00402E00u: return sub_00402E00;
     case 0x0043AB80u: return sub_0043AB80;
     case 0x0043ABC0u: return sub_0043ABC0;
     case 0x00682BA0u: return sub_00682BA0;

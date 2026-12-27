@@ -657,8 +657,7 @@ static uint32_t open_file(const char *guest, uint32_t access, uint32_t dispositi
     int write = (access & 0x40000000u) != 0;  /* GENERIC_WRITE */
     struct stat st;
     int exists = stat(path, &st) == 0;
-    /* SH3 empties savedata/disp.ini at start and fills it on a clean exit; found empty, it means "crashed" and
-     * the game falls back to safe graphics. Leaving with HOME (or killing a test run) is not a crash. */
+    /* Treat empty display settings left by older builds as a missing file. */
     if (exists && !st.st_size && !write && !strcasecmp(path + (strlen(path) > 8 ? strlen(path) - 8 : 0), "disp.ini")) {
         last_error = ERROR_FILE_NOT_FOUND;
         return INVALID_HANDLE;
