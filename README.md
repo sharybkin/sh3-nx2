@@ -219,6 +219,8 @@ the game. If either freezes or exits unexpectedly, preserve `sh3-memory.log` or 
 for debugging. Only after both probes pass, launch `/switch/sh3-nx/sh3-nx2.nro` with the matching executable and data.
 The game writes diagnostics to `/switch/sh3-nx/sh3.log` and `sh3-crash.log`.
 
+See the [Switch 2 testing and crash report guide (Russian)](docs/SWITCH2_DEBUG.md) for collecting SD card logs.
+
 ## How it works
 
 - **The game's code is translated, not emulated.** `tools/regen.sh` wraps the PE as an XBE for
